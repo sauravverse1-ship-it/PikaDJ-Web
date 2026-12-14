@@ -1,0 +1,88 @@
+name: Build and Release PikaDJ-Web APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Build Standalone PikaDJ-Web APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build PikaDJ Web UI
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Bundle built Web UI into Android assets
+        run: |
+          rm -rf android/app/src/main/assets/web
+          mkdir -p android/app/src/main/assets/web
+          cp -r web/dist/. android/app/src/main/assets/web/
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Generate Release Keystore
+        run: |
+          keytool -genkey -v -keystore android/pikadj-release.jks \
+            -alias pikadj -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass pikadj123 -keypass pikadj123 \
+            -dname "CN=PikaDJ, OU=Music, O=PikaDJ, L=Internet, ST=World, C=IN"
+
+      - name: Build Release APK
+        working-directory: android
+        env:
+          KEYSTORE_FILE: ${{ github.workspace }}/android/pikadj-release.jks
+          KEYSTORE_PASSWORD: pikadj123
+          KEY_ALIAS: pikadj
+          KEY_PASSWORD: pikadj123
+          VERSION_CODE: ${{ github.run_number }}
+          VERSION_NAME: 1.0.${{ github.run_number }}
+        run: |
+          gradle assembleRelease --no-daemon
+          mkdir -p out
+          cp app/build/outputs/apk/release/app-release.apk out/pikadj-web-1.0.${{ github.run_number }}.apk
+          ls -lh out/
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pikadj-web-apk
+          path: android/out/pikadj-web-*.apk
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: PikaDJ Web Standalone v1.0.${{ github.run_number }}
+          body: |
+            ### PikaDJ Web Standalone Android App (v1.0.${{ github.run_number }})
+            - **100% Standalone**: Embedded Kotlin InnerTube + 256 KiB chunked audio proxy server (`PikaWebLocalServer`) runs directly on-device (`127.0.0.1`), no external Node.js server needed.
+            - **Proper Music App Shell**: Fullscreen `#121212` Liquid Glass UI, Foreground MediaPlayback Service (`DjPlaybackService`), lock-screen & notification transport controls, and background playback wake-lock.
+            - **Full DJ Remix Suite**: Dual decks, Hook-First auto-trim, waveforms, 3-band EQ + FX, crossfader curves, sampler pads, and live party rooms.
+          files: android/out/pikadj-web-1.0.${{ github.run_number }}.apk
